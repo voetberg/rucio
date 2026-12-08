@@ -158,7 +158,7 @@ class ReplicaClient(BaseClient):
                       client_location=None, sort=None, domain=None,
                       signature_lifetime=None, nrandom=None,
                       resolve_archives=True, resolve_parents=False,
-                      updated_after=None):
+                      updated_after=None, top: Optional[int] = None):
         """
         List file replicas for a list of data identifiers (DIDs).
 
@@ -231,6 +231,9 @@ class ReplicaClient(BaseClient):
 
         if nrandom:
             data['nrandom'] = nrandom
+
+        if top:
+            data['top'] = top
 
         data['resolve_archives'] = resolve_archives
 
