@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import datetime
+import tempfile
 import time
 from base64 import b64decode
 
@@ -101,10 +102,13 @@ def test_strip_x509_proxy_attributes(vo, dn, stripped_dn):
 
 def test_ssh_sign_uses_rsa_sha2_256():
     """AUTHENTICATION (COMMON): ssh_sign must sign with rsa-sha2-256, not the removed ssh-rsa (SHA-1)."""
-    signature = ssh_sign(PRIVATE_KEY, 'challenge-0123456789abcdef')
-    # the algorithm name is the first field of the signature blob
-    algorithm = Message(b64decode(signature)).get_text()
-    assert algorithm == 'rsa-sha2-256'
+    with tempfile.NamedTemporaryFile() as f:
+        with open(f.name, 'w') as open_f:
+            open_f.write(PRIVATE_KEY)
+        signature = ssh_sign(f.name, 'challenge-0123456789abcdef')
+        # the algorithm name is the first field of the signature blob
+        algorithm = Message(b64decode(signature)).get_text()
+        assert algorithm == 'rsa-sha2-256'
 
 
 @pytest.mark.noparallel(reason='changes identities of the same account')
@@ -132,10 +136,12 @@ class TestAuthCoreGateway:
             pass  # might already exist, can skip
 
         challenge_token = get_ssh_challenge_token(account='root', appid='test', ip='127.0.0.1', vo=vo).get('token')
+        with tempfile.NamedTemporaryFile() as f:
+            with open(f.name, 'w') as open_f:
+                open_f.write(PRIVATE_KEY)
+            signature = ssh_sign(f.name, challenge_token)
 
-        signature = ssh_sign(PRIVATE_KEY, challenge_token)
-
-        result = get_auth_token_ssh(account='root', signature=signature, appid='test', ip='127.0.0.1', vo=vo)
+            result = get_auth_token_ssh(account='root', signature=signature, appid='test', ip='127.0.0.1', vo=vo)
 
         assert result is not None
 
@@ -148,8 +154,10 @@ class TestAuthCoreGateway:
             add_account_identity(PUBLIC_KEY, IdentityType.SSH, root_account, email='ph-adp-ddm-lab@cern.ch')
         except Duplicate:
             pass  # might already exist, can skip
-
-        signature = ssh_sign(PRIVATE_KEY, 'sign_something_else')
+        with tempfile.NamedTemporaryFile() as f:
+            with open(f.name, 'w') as open_f:
+                open_f.write(PRIVATE_KEY)
+            signature = ssh_sign(f.name, "sign_something_else")
 
         result = get_auth_token_ssh(account='root', signature=signature, appid='test', ip='127.0.0.1', vo=vo)
 
@@ -167,8 +175,11 @@ class TestAuthCoreGateway:
 
         challenge_token = get_ssh_challenge_token(account='root', appid='test', ip='127.0.0.1', vo=vo).get('token')
 
-        signature = ssh_sign(PRIVATE_KEY, challenge_token)
-        result = get_auth_token_ssh(account='root', signature=signature, appid='test', ip='127.0.0.1', vo=vo)
+        with tempfile.NamedTemporaryFile() as f:
+            with open(f.name, 'w') as open_f:
+                open_f.write(PRIVATE_KEY)
+            signature = ssh_sign(f.name, challenge_token)
+            result = get_auth_token_ssh(account='root', signature=signature, appid='test', ip='127.0.0.1', vo=vo)
         assert result is not None
 
         del_account_identity(INVALID_PADDED_PUBLIC_KEY, IdentityType.SSH, root_account)
@@ -201,7 +212,10 @@ def test_ssh_success(vo, rest_client, root_account):
     assert response.status_code == 200
     assert 'challenge-' in response.headers.get('X-Rucio-SSH-Challenge-Token')
 
-    signature = ssh_sign(PRIVATE_KEY, response.headers.get('X-Rucio-SSH-Challenge-Token'))
+    with tempfile.NamedTemporaryFile() as f:
+        with open(f.name, 'w') as open_f:
+            open_f.write(PRIVATE_KEY)
+        signature = ssh_sign(f.name, response.headers.get('X-Rucio-SSH-Challenge-Token'))
 
     headers_dict = {'X-Rucio-Account': 'root', 'X-Rucio-SSH-Signature': signature}
     response = rest_client.get('/auth/ssh', headers=headers(hdrdict(headers_dict), vohdr(vo)))
@@ -220,7 +234,10 @@ def test_ssh_fail(vo, rest_client, root_account):
     except Duplicate:
         pass  # might already exist, can skip
 
-    signature = ssh_sign(PRIVATE_KEY, 'sign_something_else')
+    with tempfile.NamedTemporaryFile() as f:
+        with open(f.name, 'w') as open_f:
+            open_f.write(PRIVATE_KEY)
+        signature = ssh_sign(f.name, 'sign_something_else')
 
     headers_dict = {'X-Rucio-Account': 'root', 'X-Rucio-SSH-Signature': signature}
     response = rest_client.get('/auth/ssh', headers=headers(hdrdict(headers_dict), vohdr(vo)))

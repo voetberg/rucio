@@ -747,17 +747,17 @@ class BaseClient:
 
     def __get_token_ssh(self) -> bool:
         """
-        Sends a request to get an auth token from the server and stores it as a class attribute. Uses SSH key exchange authentication.
+        Sends a request to get an auth token from the server and stores it as a class attribute.
+        Uses SSH key exchange authentication.
+        If `ssh-agent` is active, this is used to sign the token.
 
         :returns: True if the token was successfully received. False otherwise.
         """
         headers = {}
 
-        private_key_path = self.creds['ssh_private_key']
+        private_key_path: str = self.creds['ssh_private_key']
+        public_key_path: Optional[str] = self.creds.get("ssh_public_key")
         if not os.path.exists(private_key_path):
-            self.logger.error('given private key (%s) doesn\'t exist' % private_key_path)
-            return False
-        if private_key_path is not None and not os.path.exists(private_key_path):
             self.logger.error('given private key (%s) doesn\'t exist' % private_key_path)
             return False
 
@@ -778,11 +778,8 @@ class BaseClient:
         self.ssh_challenge_token = result.headers['x-rucio-ssh-challenge-token']
         self.logger.debug('got new ssh challenge token \'%s\'' % self.ssh_challenge_token)
 
-        # sign the challenge token with the private key
-        with open(private_key_path, 'r') as fd_private_key_path:
-            private_key = fd_private_key_path.read()
-            signature = ssh_sign(private_key, self.ssh_challenge_token)
-            headers['X-Rucio-SSH-Signature'] = signature
+        signature = ssh_sign(private_key_path, self.ssh_challenge_token, public_key_path)
+        headers['X-Rucio-SSH-Signature'] = signature
 
         url = build_url(self.auth_host, path='auth/ssh')
 
