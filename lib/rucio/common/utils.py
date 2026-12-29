@@ -35,7 +35,6 @@ import types
 from collections import OrderedDict
 from enum import Enum
 from functools import update_wrapper, wraps
-from io import StringIO
 from itertools import zip_longest
 from typing import TYPE_CHECKING, Any, Optional, TypeVar, Union, cast
 from urllib.parse import parse_qsl, quote, urlencode, urlparse, urlunparse
@@ -47,7 +46,7 @@ from typing_extensions import ParamSpec
 
 from rucio.common.config import config_get
 from rucio.common.constants import DEFAULT_VO, POLICY_ALGORITHM_TYPES_LITERAL
-from rucio.common.exception import DIDFilterSyntaxError, DuplicateCriteriaInDIDFilter, InputValidationError, InvalidType, MetalinkJsonParsingError, MissingModuleException, RucioException
+from rucio.common.exception import CannotAuthenticate, DIDFilterSyntaxError, DuplicateCriteriaInDIDFilter, InputValidationError, InvalidType, MetalinkJsonParsingError, MissingModuleException, RucioException
 from rucio.common.extra import import_extras
 from rucio.common.plugins import PolicyPackageAlgorithms
 from rucio.common.types import InternalAccount, InternalScope, LFNDict, TraceDict
@@ -56,7 +55,8 @@ EXTRA_MODULES = import_extras(['paramiko'])
 
 if EXTRA_MODULES['paramiko']:
     try:
-        from paramiko import RSAKey
+        from paramiko import Agent, RSAKey
+        from paramiko.ssh_exception import PasswordRequiredException
     except Exception:
         EXTRA_MODULES['paramiko'] = None
 
@@ -839,28 +839,59 @@ def resolve_ip(hostname: str) -> str:
     return hostname
 
 
-def ssh_sign(private_key: str, message: str) -> str:
+def ssh_sign(private_key: str, message: str, public_key_path: Optional[str] = None) -> str:
     """
     Sign a string message using the private key.
 
     The message is signed with rsa-sha2-256: paramiko's implicit default,
     ssh-rsa (SHA-1), was removed in paramiko 5.
 
-    :param private_key: The SSH RSA private key as a string.
+    :param private_key: The SSH RSA private key path as a string.
     :param message: The message to sign as a string.
     :return: Base64 encoded signature as a string.
     """
     encoded_message = message.encode()
     if not EXTRA_MODULES['paramiko']:
         raise MissingModuleException('The paramiko module is not installed or faulty.')
-    sio_private_key = StringIO(private_key)
-    priv_k = RSAKey.from_private_key(sio_private_key)
-    sio_private_key.close()
-    signature_stream = priv_k.sign_ssh_data(encoded_message, algorithm='rsa-sha2-256')
-    signature_stream.rewind()
-    base64_encoded = base64.b64encode(signature_stream.get_remainder())
-    base64_encoded = base64_encoded.decode()
-    return base64_encoded
+
+    # Try to load the public key and match the signer
+    pubkey_path = private_key + ".pub" if public_key_path is None else public_key_path
+    pubkey = None
+    if os.path.exists(pubkey_path):
+        with open(pubkey_path, encoding='utf-8') as pub_file:
+            pubkey_fields = pub_file.read().split()
+
+        if pubkey_fields[0] == 'ssh-rsa':
+            pubkey = base64.b64decode(pubkey_fields[1], validate=True)
+
+    agent = Agent()
+    signer = next(
+        (
+            key for key in agent.get_keys()
+            if (key.get_name() == 'ssh-rsa')
+            and (pubkey == key.asbytes())
+        ),
+        None,
+    )
+    if signer is None:
+        try:  # Fallback for unprotected keys
+            signer = RSAKey.from_private_key_file(private_key)
+            signature_data = signer.sign_ssh_data(encoded_message, algorithm='rsa-sha2-256')
+            signature_data.rewind()
+            signature_data = signature_data.get_remainder()
+
+        except PasswordRequiredException:
+            raise CannotAuthenticate(
+                "Password required for requested private key. \n"
+                "Please set password using ssh-agent, or verify the public key is accessable.")
+    else:
+        signature_data = signer.sign_ssh_data(encoded_message, algorithm='rsa-sha2-256')
+
+    agent.close()
+    del signer
+    # sign_ssh_data claims to always deliver a message, but using an agent gives bytes.
+    signature = base64.b64encode(signature_data).decode()  # type: ignore
+    return signature
 
 
 def make_valid_did(lfn_dict: LFNDict) -> LFNDict:
